@@ -8,6 +8,8 @@
 
 ![Lastik suggests what looks personal](docs/1-found-en.png)
 
+The story behind it: [article on Habr](https://habr.com/ru/articles/1124458/) (in Russian).
+
 ## Why
 
 I wanted an AI to look at a year of my bank statements and tell me where the money goes. For that it needs dates, shops and amounts. It does not need my name, address, account numbers or tax ID.
