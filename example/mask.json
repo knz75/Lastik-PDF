@@ -1,0 +1,57 @@
+{
+ "app": "lastik",
+ "v": 1,
+ "rules": [
+  {
+   "kind": "text",
+   "find": "000-12-3456",
+   "to": "ID 1"
+  },
+  {
+   "kind": "text",
+   "find": "john.sample@example.com",
+   "to": "E-mail 1"
+  },
+  {
+   "kind": "text",
+   "find": "(555) 010-0199",
+   "to": "Phone 1"
+  },
+  {
+   "kind": "text",
+   "find": "000123456789",
+   "to": "Account 1"
+  },
+  {
+   "kind": "text",
+   "find": "4000 12** **** 0002",
+   "to": "Account 2"
+  },
+  {
+   "kind": "text",
+   "find": "000987654321",
+   "to": "Account 3"
+  },
+  {
+   "kind": "text",
+   "find": "42 Imaginary Lane Apt 7",
+   "to": "Address 1"
+  },
+  {
+   "kind": "text",
+   "find": "Springfield, IL 62701",
+   "to": "City 1"
+  },
+  {
+   "kind": "text",
+   "find": "John A Sample",
+   "to": "Person 1"
+  },
+  {
+   "kind": "text",
+   "find": "MARY SAMPLE",
+   "to": "Person 2"
+  }
+ ],
+ "skip": []
+}

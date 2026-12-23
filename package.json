@@ -1,0 +1,10 @@
+{
+  "name": "lastik-pdf",
+  "version": "1.0.0",
+  "description": "Offline eraser of personal data in PDF files with a reusable mask",
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "scripts": { "build": "node build.mjs", "test": "node test/test.mjs" },
+  "dependencies": { "mupdf": "1.28.6" },
+  "devDependencies": { "esbuild": "0.28.2" }
+}
