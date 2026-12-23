@@ -122,14 +122,14 @@ addEventListener("beforeunload", e => { if (dirty && rules.length) { e.preventDe
 function status(f) { // [цвет, текст]
   if (f.err) return ["no", f.err]; if (!f.pages) return ["", "..."];
   const w = [T("repl", f.count)], hot = [...new Set(f.hints.filter(h => h.hot).map(h => h.kind))]; if (hot.length) w.push(T("notHid", hot.map(kind).join(", "))); if (f.hints.length) w.push(T("like", f.hints.length));
-  if (f.open.length) w.push(T("scanP", f.open.join(", "))); else if (f.scan) w.push(T("scan")); if (f.off?.length) w.push(T("sizes", f.off.join(", "))); if (f.note) w.push(f.note);
-  return [hot.length || f.open.length || f.note ? "no" : f.hints.length || f.scan || f.off?.length || !f.count ? "warn" : "ok", w.join(" · ")];
+  if (f.open.length) w.push(T("scanP", f.open.join(", "))); else if (f.scan) w.push(T("scan")); if (f.layers) w.push(T("layers")); if (f.off?.length) w.push(T("sizes", f.off.join(", "))); if (f.note) w.push(f.note);
+  return [hot.length || f.open.length || f.note ? "no" : f.hints.length || f.scan || f.off?.length || f.layers || !f.count ? "warn" : "ok", w.join(" · ")];
 }
 function drawFiles() {
   const st = files.map(status), n = c => st.filter(s => s[0] === c).length; $("filesP").hidden = $("go").hidden = !files.length; $("fN").textContent = files.length;
   $("fSum").textContent = T("legOk") + ": " + n("ok");
   const top = $("list").scrollTop;
-  const tail = f => f.needPass ? T("pwS") : f.err ? T("err") : !f.pages ? "..." : f.note ? T("notSaved") : f.hints.some(h => h.hot) ? "! " + kind(f.hints.find(h => h.hot).kind) : f.open.length ? T("scanS") : f.hints.length ? T("more", f.hints.length) : f.scan || f.off?.length ? "!" : T("legOk");
+  const tail = f => f.needPass ? T("pwS") : f.err ? T("err") : !f.pages ? "..." : f.note ? T("notSaved") : f.hints.some(h => h.hot) ? "! " + kind(f.hints.find(h => h.hot).kind) : f.open.length ? T("scanS") : f.hints.length ? T("more", f.hints.length) : f.scan || f.off?.length || f.layers ? "!" : T("legOk");
   $("list").replaceChildren(...files.map((f, i) => {
     const b = el("button", { className: "f", title: f.file.name + "\n" + st[i][1], onclick: () => openFile(f) }, el("span", { textContent: f.file.name.replace(/\.pdf$/i, "") }), el("em", { textContent: tail(f) })); if (f === cur) b.setAttribute("aria-current", "true");
     const x = el("button", { className: "x", textContent: "✕", title: T("del"), onclick: () => remove(f) }); x.setAttribute("aria-label", T("del") + " " + f.file.name); return el("div", { className: "fr " + st[i][0] }, b, x);
@@ -141,7 +141,7 @@ function buttons() {
 }
 function remove(f) { files = files.filter(q => q !== f); if (cur === f) { cur.doc?.destroy(); cur.doc = null; cur = null; dropResult(); $("pages").replaceChildren(); $("bar").hidden = true; if (files.length) openFile(files[0]); } if (!files.length) { srcDir = null; $("drop").hidden = false; say(""); } recheck(); }
 async function read(f, pass) {
-  try { const doc = k.openDoc(new Uint8Array(await f.file.arrayBuffer()), pass); try { f.n = doc.countPages(); f.enc = doc.enc; if (PHONE && f.n + files.reduce((a, q) => a + (q !== f && q.pages ? q.pages.length : 0), 0) > LIMIT) { f.big = true; return; } f.pages = k.readPages(doc, true); } finally { doc.destroy(); } f.pass = pass; f.err = ""; f.needPass = false; compute(f); }
+  try { const doc = k.openDoc(new Uint8Array(await f.file.arrayBuffer()), pass); try { f.n = doc.countPages(); f.enc = doc.enc; f.layers = doc.layers; if (PHONE && f.n + files.reduce((a, q) => a + (q !== f && q.pages ? q.pages.length : 0), 0) > LIMIT) { f.big = true; return; } f.pages = k.readPages(doc, true); } finally { doc.destroy(); } f.pass = pass; f.err = ""; f.needPass = false; compute(f); }
   catch (e) { if (e.code !== "password") console.error(e); f.err = errText(e); f.needPass = e.code === "password"; }
 }
 async function add(list, dir) {
@@ -176,7 +176,7 @@ function dlgInfo() {
   out.push(li("", big(T("repl", fs.reduce((a, f) => a + (f.count || 0), 0))) + ". " + (p || x ? T("willSave", [p && "PDF: " + good, x && T("ai") + ": " + good].filter(Boolean).join(", ")) : T("nothing"))));
   if (fs.length < files.length) out.push(li("warn", T("restNo", files.length - fs.length)));
   if (hot.length) out.push(li("bad", T("notHid", names(hot)))); if (bad.length) out.push(li("bad", T("wontSave", names(bad))));
-  const off = fs.filter(f => f.off?.length); if (off.length) out.push(li("warn", off.map(f => f.file.name + ": " + T("sizes", f.off.join(", "))).slice(0, 4).join("; "))); if (fs.some(f => f.enc)) out.push(li("warn", T("pwOff")));
+  const off = fs.filter(f => f.off?.length); if (off.length) out.push(li("warn", off.map(f => f.file.name + ": " + T("sizes", f.off.join(", "))).slice(0, 4).join("; "))); const lay = fs.filter(f => f.layers); if (lay.length) out.push(li("warn", lay.map(f => f.file.name).slice(0, 4).join(", ") + ": " + T("layers"))); if (fs.some(f => f.enc)) out.push(li("warn", T("pwOff")));
   if (warn.length) out.push(li("warn", T("unseen", warn.length)));
   out.push(li("", asOne() ? T("where1") : srcDir ? T("where2", srcDir.name) : window.showDirectoryPicker ? T("where3") : T("dl")));
   $("dInfo").replaceChildren(...out); $("dGo").disabled = !good || !(p || x); $("dGo").textContent = T("save2") + ": " + good;
@@ -204,7 +204,7 @@ $("dGo").onclick = async () => {
   for (const [i, f] of todo.entries()) {
     info(T("saving", i + 1, todo.length) + ": " + f.file.name); await wait(); f.note = ""; if (!f.pages) { no.push(f); continue; }
     try {
-      const r = k.process(new Uint8Array(await f.file.arrayBuffer()), f.pass, rs), nm = k.maskName(f.file.name, rs).name;
+      const r = res && res.of === f && res.ver === v && ver === v && res.lang === lang() ? res : k.process(new Uint8Array(await f.file.arrayBuffer()), f.pass, rs), nm = k.maskName(f.file.name, rs).name;
       if (r.open.length) { no.push(f); continue; } if (r.left.length) { f.note = T("notSaved") + ", " + T("left", r.left.join("; ")); no.push(f); continue; }
       let n = nm, j = 2; while (used.has(n.toLowerCase())) n = `${nm} (${j++})`; used.add(n.toLowerCase());
       if (pdf) await put(n + ".pdf", r.out, "application/pdf"); if (txt) await put(n + ".txt", "\ufeff" + r.text, "text/plain"); if (stop) break; ok++; total += r.count;
@@ -270,7 +270,7 @@ const setMode = m => { mode = m; document.body.dataset.mode = m; $("mText").setA
 async function apply() {
   if (lt) { clearTimeout(lt); lt = 0; await recheck(); } if (!cur || !live().length) return; say(T("working")); await wait(20); const c = cur, v = ver;
   try {
-    const r = k.process(c.bytes, c.pass, live()); if (c !== cur || v !== ver) return; dropResult(); res = r; resDoc = k.openDoc(r.out); setView("res");
+    const r = k.process(c.bytes, c.pass, live()); if (c !== cur || v !== ver) return; dropResult(); res = r; r.of = c; r.ver = v; r.lang = lang(); resDoc = k.openDoc(r.out); setView("res");
     $("nGo").disabled = r.left.length > 0; if (r.left.length) return say(T("cant", r.left.join("; ")), "bad");
     const w = [], hot = [...new Set(c.hints.filter(h => h.hot).map(h => h.kind))];
     if (hot.length) w.push(T("notHid", hot.map(kind).join(", "))); if (r.open.length) w.push(T("scanP", r.open.map(i => i + 1).join(", "))); if (r.ocr.length) w.push(T("ocr", r.ocr.map(i => i + 1).join(", ")));

@@ -32,6 +32,7 @@ Try it on the invented [`example/statement.pdf`](example/statement.pdf) with [`e
 - The page forbids itself any network connection (`connect-src 'none'` in its security policy). Don't take my word for it: download the file, turn off the internet and use it.
 - Text is removed from the file, not covered. Under a frame, the pixels of the picture are erased too.
 - Author, title, bookmarks and attachments are removed. Filled form fields and visible notes become ordinary page content, so check them like the rest of the text.
+- Hidden layers are switched on, so you see what is on them. Text that is cut off, drawn in patterns or masks, or stored in service fields is searched too.
 - After erasing, the finished file is opened again and searched for everything in the mask. If something is still there, the file is not saved.
 - **The mask file contains your real data.** Keep it as carefully as the documents, and don't send it to an AI.
 

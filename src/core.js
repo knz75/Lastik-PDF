@@ -8,19 +8,80 @@ const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function openDoc(bytes, password) {
   const doc = mupdf.PDFDocument.openDocument(bytes, "application/pdf");
   const enc = doc.needsPassword(); if (enc && !(password && doc.authenticatePassword(password))) { doc.destroy(); const e = new Error("password"); e.code = "password"; throw e; }
-  doc.enc = !!enc; doc.bake(true, true); return doc;
+  doc.enc = !!enc;
+  // слои: без списка слоёв всё видно, и человеку, и поиску
+  const root = doc.getTrailer().get("Root"), oc = root.get("OCProperties");
+  if (!oc.isNull()) { const D = oc.get("D"), off = D.get("OFF"); doc.layers = (off.isArray() && off.length > 0) || D.get("BaseState").toString() === "/OFF"; root.delete("OCProperties"); }
+  doc.bake(true, true); unmark(doc); return doc;
 }
+const bin = u => { let s = ""; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return s; };
+const unbin = s => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+// разобрать поток страницы на команды и заменить некоторые; fn(команда, операнды) возвращает замену или null
+export function ops(s, fn) {
+  let i = 0, st = -1, done = 0, out = ""; const n = s.length, ws = /[\x00\t\n\f\r ]/, del = /[\x00\t\n\f\r ()<>\[\]{}\/%]/;
+  while (i < n) {
+    const c = s[i]; if (ws.test(c)) { i++; continue; }
+    if (c === "%") { while (i < n && s[i] !== "\n" && s[i] !== "\r") i++; continue; }
+    const a = i; let word = false;
+    if (c === "(") { let d = 0; for (; i < n; i++) { if (s[i] === "\\") i++; else if (s[i] === "(") d++; else if (s[i] === ")" && !--d) { i++; break; } } }
+    else if (c === "<" && s[i + 1] !== "<") { i = s.indexOf(">", i) + 1 || n; }
+    else if (c === "<" || c === ">") i += 2;
+    else if (/[\[\]{})]/.test(c)) i++;
+    else { i++; while (i < n && !del.test(s[i])) i++; word = c !== "/" && !/^(?:[-+.\d]|true$|false$|null$)/.test(s.slice(a, i)); }
+    if (st < 0) st = a; if (!word) continue;
+    const w = s.slice(a, i);
+    if (w === "ID") { const m = /[\x00\t\n\f\r ]EI(?=[\x00\t\n\f\r ]+(?:[A-Za-z]{1,3}[\x00\t\n\f\r ]|[-+.\d\/\[(<])|[\x00\t\n\f\r ]*$)/g; m.lastIndex = i; const e = m.exec(s); i = e ? e.index + 3 : n; st = -1; continue; }
+    if (w === "BI") continue;
+    const v = fn(w, s.slice(st, a)); if (v !== null) { out += s.slice(done, st) + v; done = i; } st = -1;
+  }
+  return done ? out + s.slice(done) : s;
+}
+// пометки внутри страницы (ActualText и прочие) могут дублировать текст словами
+const noMarks = (w, a) => w === "BDC" ? (/^\s*\/[^\s<\/]+\s*<<\s*\/MCID\s+\d+\s*>>\s*$/.test(a) ? null : (/^\s*\/[A-Za-z0-9]+/.exec(a)?.[0] || "/X") + " BMC") : w === "DP" ? "" : null;
+const noText = w => /^(?:Tj|TJ|'|")$/.test(w) ? "" : null;
+const isForm = o => o.isStream() && (o.get("Subtype").toString() === "/Form" || o.get("PatternType").toString() === "1");
+function objects(doc, fn) { for (let i = 1, n = doc.countObjects(); i < n; i++) { let o; try { o = doc.newIndirect(i); if (o.isDictionary() || o.isArray() || o.isStream()) fn(o, i); } catch (e) { console.warn(e); } } }
+function unmark(doc) {
+  const fix = s => /\b(?:BDC|DP)\b/.test(s) ? ops(s, noMarks) : s;
+  for (let i = 0; i < doc.countPages(); i++) {
+    const o = doc.findPage(i), t = o.get("Contents"); if (t.isNull()) continue; const a = []; let s = "";
+    if (t.isArray()) for (let j = 0; j < t.length; j++) a.push(t.get(j)); else a.push(t);
+    try { s = a.map(x => bin(x.readStream().asUint8Array())).join("\n"); } catch { continue; }
+    const z = fix(s); if (z !== s) o.put("Contents", doc.addStream(unbin(z), {}));
+  }
+  objects(doc, o => { if (isForm(o)) try { const s = bin(o.readStream().asUint8Array()), z = fix(s); if (z !== s) o.writeStream(unbin(z)); } catch {} });
+}
+const real = rules => { const tos = rules.map(r => fold(r.to)); return byLen(rules).filter(r => !tos.some(t => ruleRe(r.find).test(t))); };
+// то, чего на странице не видно: узоры, прозрачные маски, неиспользуемые куски, строки в служебных полях
+function deep(doc, rules) {
+  const res = real(rules).map(r => ruleRe(r.find)), has = s => { const f = fold(s); return res.some(x => { x.lastIndex = 0; return x.test(f); }); }, forms = [];
+  const walk = o => {
+    if (o.isArray()) { if (o.length && o.get(0).toString() === "/Indexed") return; for (let i = 0; i < o.length; i++) { const v = o.get(i); if (v.isIndirect()) continue; if (v.isString()) { if (has(v.asString())) o.put(i, doc.newString("")); } else if (v.isArray() || v.isDictionary()) walk(v); } return; }
+    const keys = []; o.forEach((v, k) => keys.push(k));
+    for (const k of keys) { if (/^(?:Metadata|PieceInfo|Properties|OC|Alternates|OPI|LastModified)$/.test(k)) { o.delete(k); continue; } const v = o.get(k); if (v.isIndirect()) continue; if (v.isString()) { if (has(v.asString())) o.put(k, doc.newString("")); } else if (v.isArray() || v.isDictionary()) walk(v); }
+  };
+  objects(doc, o => { walk(o); if (isForm(o)) forms.push(o); });
+  for (const o of forms) try {
+    const s = bin(o.readStream().asUint8Array()); if (!/T[jJ]|['"]/.test(s)) continue;
+    const bb = o.get("BBox"), q = [0, 1, 2, 3].map(j => bb.get(j).asNumber()), R = o.get("Resources"), n = doc.countPages();
+    doc.insertPage(n, doc.addPage(q, 0, R.isNull() ? doc.newDictionary() : R, unbin(s))); let t = "";
+    try { const pg = doc.loadPage(n), st = pg.toStructuredText(TEXT); t = st.asText(); st.destroy(); pg.destroy(); } finally { doc.deletePage(n); }
+    if (has(t)) o.writeStream(unbin(ops(s, noText)));
+  } catch (e) { console.warn(e); }
+}
+const TEXT = "preserve-whitespace,preserve-images,clip=no";
 // место буквы на странице; у открытых файлов места лежат плотным массивом чисел
 export const box = (p, i) => { if (!p.box) return p.chars[i]?.b; const o = i * 4; return p.box[o + 2] > -1e8 ? [p.box[o], p.box[o + 1], p.box[o + 2], p.box[o + 3]] : null; };
-export function readPages(doc, small) {
+export function readPages(doc, small, all) {
   const out = [];
   for (let i = 0; i < doc.countPages(); i++) {
     const chars = [], images = [], page = doc.loadPage(i), nl = () => { if (chars.length && chars.at(-1).c !== "\n") chars.push({ c: "\n" }); };
-    const st = page.toStructuredText("preserve-whitespace,preserve-images");
+    const st = page.toStructuredText(TEXT), pb = page.getBounds();
     st.walk({
       endLine: nl, endTextBlock: nl, onImageBlock(b) { images.push([...b]); },
       onChar(c, o, font, size, q, color) {
         const X = [q[0], q[2], q[4], q[6]], Y = [q[1], q[3], q[5], q[7]];
+        if (!all && (Math.max(...X) < pb[0] || Math.min(...X) > pb[2] || Math.max(...Y) < pb[1] || Math.min(...Y) > pb[3])) return; // за краем листа: сотрётся целиком
         chars.push({ c: /\s/.test(c) ? " " : c.length === 1 ? c : "?", o, size, q, color, bold: font.isBold(), serif: /times|roman|georgia|garamond|(?<!sans)serif/i.test(font.getName()), b: [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)] });
       }
     });
@@ -139,7 +200,6 @@ export function maskName(name, rules) {
 export const badChars = s => { const f = uni(); return [...s].filter(c => c !== " " && !f.encodeCharacter(c.codePointAt(0))).join(""); };
 let _uni; const uni = () => _uni ||= new mupdf.Font("DejaVuSansCondensed", globalThis.$font);
 
-const a0 = run => run[0].size * 1.5;
 export function apply(doc, pages, rules, hits) {
   const uniChars = new Set(), fonts = {}, font = (txt, serif, bold) => {
     const asc = /^[\x20-\x7e]*$/.test(txt), n = !asc ? "Uni" : serif ? (bold ? "Times-Bold" : "Times-Roman") : bold ? "Helvetica-Bold" : "Helvetica";
@@ -166,10 +226,11 @@ export function apply(doc, pages, rules, hits) {
       for (let i = h.s; i < h.e; i++) { const c = p.chars[i]; if (c.c === "\n") { r = null; continue; } if (!r) runs.push(r = []); r.push(c); }
       runs.forEach((run, k) => {
         const real = run.filter(c => c.c !== " "); if (!real.length) return;
-        // соседние буквы одной строки стираем одной полосой: в разы быстрее, чем по одной
+        // стираем полосой, а не по букве: в разы быстрее; если между словами стоит чужой текст, полоса прерывается
         const flat = Math.abs(run[0].q[2] - run[0].q[0]) > Math.abs(run[0].q[3] - run[0].q[1]) * 20; let u = null, cw = 0;
+        const clear = (u, b) => { const g = b[0] - u[2], s = run[0].size, m = (u[1] + u[3]) / 2, h = (u[3] - u[1]) * .3; return g < s * .15 || (g < s * 1.5 && !p.chars.some(c => c.b && c.c !== " " && c.b[2] > u[2] + .1 && c.b[0] < b[0] - .1 && c.b[3] > m - h && c.b[1] < m + h)); };
         const bar = () => { const [x0, y0, x1, y1] = u, ix = cw * .2, iy = (y1 - y0) * .35; mark([x0 + ix, y0 + iy, x1 - ix, y1 - iy]); };
-        for (const c of real) { const b = c.b, w = b[2] - b[0]; if (u && flat && Math.abs(b[1] - u[1]) < .5 && b[0] >= u[0] && b[0] - u[2] < a0(run)) { u[2] = Math.max(u[2], b[2]); u[3] = Math.max(u[3], b[3]); cw = Math.min(cw, w); } else { if (u) bar(); u = [...b]; cw = w; } }
+        for (const c of real) { const b = c.b, w = b[2] - b[0]; if (u && flat && Math.abs(b[1] - u[1]) < .5 && b[0] >= u[0] && clear(u, b)) { u[2] = Math.max(u[2], b[2]); u[3] = Math.max(u[3], b[3]); cw = Math.min(cw, w); } else { if (u) bar(); u = [...b]; cw = w; } }
         if (u) bar();
         // под текстом картинка (скан с распознанным слоем): слой часто сдвинут, поэтому стираем с запасом
         const im = real.filter(c => p.images.some(m => inside(c, m)));
@@ -199,8 +260,15 @@ export function apply(doc, pages, rules, hits) {
     arr.push(doc.addStream("\nQ\n" + cs, {})); o.put("Contents", arr); page.destroy();
   });
   const root = doc.getTrailer().get("Root"); doc.getTrailer().delete("Info");
-  for (const k of ["Metadata", "StructTreeRoot", "MarkInfo", "Names", "Outlines", "AcroForm", "PieceInfo", "AF", "OpenAction", "AA"]) root.delete(k);
-  for (let i = 0; i < doc.countPages(); i++) { const o = doc.findPage(i); for (const k of ["Metadata", "PieceInfo", "Annots", "AF", "Thumb"]) o.delete(k); }
+  const only = (o, ok) => { const ks = []; o.forEach((v, k) => ks.push(k)); for (const k of ks) if (!ok.includes(k)) o.delete(k); };
+  only(root, ["Type", "Pages", "ViewerPreferences"]);
+  const up = new Set();
+  for (let i = 0; i < doc.countPages(); i++) {
+    const o = doc.findPage(i); for (const k of ["MediaBox", "CropBox", "Rotate"]) { const v = o.getInheritable(k); if (!v.isNull()) o.put(k, v); }
+    for (let q = o.get("Parent"), n = 0; !q.isNull() && n < 50; q = q.get("Parent"), n++) { if (q.isIndirect()) { if (up.has(q.asIndirect())) break; up.add(q.asIndirect()); } only(q, ["Type", "Kids", "Count", "Parent", "MediaBox", "CropBox", "Rotate"]); }
+    only(o, ["Type", "Parent", "MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox", "Rotate", "Contents", "Resources", "Group", "UserUnit"]);
+  }
+  deep(doc, rules);
   if (fonts.Uni) {
     doc.subsetFonts();
     const hx = n => n.toString(16).padStart(4, "0"), u = [...uniChars].map(c => `<${hx(uni().encodeCharacter(c.codePointAt(0)))}> <${[...Array(c.length).keys()].map(i => hx(c.charCodeAt(i))).join("")}>`);
@@ -212,9 +280,9 @@ export function apply(doc, pages, rules, hits) {
 }
 // открыть готовый файл заново и поискать остатки
 export function verify(bytes, rules) {
-  const doc = openDoc(bytes), pages = readPages(doc); doc.destroy();
-  const tos = rules.map(r => fold(r.to)), sq = s => s.replace(/\s/g, ""), left = [];
-  const check = byLen(rules).filter(r => !tos.some(t => { const re = ruleRe(r.find); return re.test(t); }));
+  const doc = openDoc(bytes), pages = readPages(doc, false, true); doc.destroy();
+  const sq = s => s.replace(/\s/g, ""), left = [];
+  const check = real(rules);
   for (const h of match(pages, check)) left.push(h.rule.find);
   pages.forEach((p, pi) => { for (const r of areasOn(rules, pi)) { const R = areaRect(r, p), t = p.chars.filter(c => c.b && inside(c, R)).map(c => c.c).join(""); if (!rules.some(q => sq(q.to).includes(sq(t)))) left.push(cfg.page(pi + 1)); } });
   return [...new Set(left)];
@@ -242,8 +310,8 @@ export function process(bytes, password, rules) {
 }
 export function draw(doc, i, canvas, width) {
   const page = doc.loadPage(i), b = page.getBounds(), s = width / (b[2] - b[0]), px = page.toPixmap(mupdf.Matrix.scale(s, s), mupdf.ColorSpace.DeviceRGB, false);
-  const w = px.getWidth(), h = px.getHeight(), st = px.getStride(), src = px.getPixels(), im = new ImageData(w, h), d = im.data;
-  for (let y = 0; y < h; y++) for (let x = 0, a = y * st, o = y * w * 4; x < w; x++) { d[o++] = src[a++]; d[o++] = src[a++]; d[o++] = src[a++]; d[o++] = 255; }
+  const w = px.getWidth(), h = px.getHeight(), st = px.getStride(), src = px.getPixels(), im = new ImageData(w, h), d = new Uint32Array(im.data.buffer);
+  for (let y = 0, o = 0; y < h; y++) for (let x = 0, a = y * st; x < w; x++, a += 3) d[o++] = 0xff000000 | src[a + 2] << 16 | src[a + 1] << 8 | src[a];
   canvas.width = w; canvas.height = h; canvas.getContext("2d").putImageData(im, 0, 0); px.destroy(); page.destroy();
 }
 export function png(doc, i) { return doc.loadPage(i).toPixmap(mupdf.Matrix.scale(1.5, 1.5), mupdf.ColorSpace.DeviceRGB, false).asPNG().slice(); }
